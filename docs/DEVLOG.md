@@ -1298,3 +1298,19 @@ Fan mod discs (ISO/, zips from the user). Compared EXE + GT2.OVL code word by wo
   format specs - no real .gme/.vmp/.psv file at hand): all give the same image, the single-save card has the
   original directory frames. Endpoints tested against a running converter. Not yet run on the PSP via the
   converter (the import path itself has worked on hardware since b9bea88).
+
+## 2026-12-02 - 16:9 race HUD: boost gauge, optional 1:1 HUD pixels
+
+* User report (photo, real PSP, 16:9): the boost gauge of turbo cars floats in the middle of the screen, far left
+  of the tachometer. Cause (from the photo's geometry): in the 4:3 picture the gauge reaches just past the 30% edge
+  limit of hud_anchor, so it is squeezed towards the centre while the tachometer next to it goes to the right edge.
+* Fix (ge.c `ge_hud_end`, called from gpu_walk at the end of the HUD layer; deferred HUD only): once the whole frame's
+  groups are known, a centre-anchored group at most 16 pixels from an edge-anchored one (vertical overlap) takes its
+  anchor; recorded primitives get their x from the final anchor. Independent of the drawing order. The non-deferred
+  path (hires / hud_defer=0) is unchanged.
+* Community comment: HUD "pixel alignment" (PAL). The HUD is scaled by 1.125 x 1.133 (NTSC 240 lines) or
+  1.125 x 1.0625 (PAL 256 lines) with nearest sampling, so every 8th column and every 8th / 16th row is doubled -
+  same on all versions. New option `hud_pixel` (settings.txt, settings menu "Race HUD: sharp / scaled", only with
+  16:9; default off): each HUD group is placed at its scaled position (reference point = its anchor-side edge or
+  centre, rounded to whole pixels) and drawn 1:1 around it. Elements ~11% smaller, no doubled texels.
+* Built (Simulation runtime); not yet seen on hardware - the boost gauge needs a race with a turbo car.

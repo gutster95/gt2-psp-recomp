@@ -502,6 +502,7 @@ uint32_t g_ot_entries, g_ot_empty, g_walk_aborts;   /* g_walk_aborts: looping li
 extern int g_bench_stage;
 extern int g_hud_mode;
 void ge_hud_begin(void);
+void ge_hud_layer_end(void);
 int g_walklog;                 /* settings.txt walklog=<vblank>: log every packet of one race frame (debug) */
 
 /* Race HUD (16:9, see ge.c hud_squeeze): the race's ordering table (ClearOTagR, walked from its top entry madr
@@ -575,7 +576,7 @@ void gpu_walk(uint32_t madr)
         prev = a;
         a = hdr & 0x1FFFFC;
     }
-    g_hud_mode = 0;
+    ge_hud_layer_end();   /* deferred HUD: anchors of the whole frame, g_hud_mode = 0 */
     if (wl) {
         buf[bl] = 0;
         logf_("wls %u %06x %d:%s\n", (unsigned)g_vblank_count, (unsigned)madr, pk, buf);

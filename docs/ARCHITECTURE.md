@@ -131,6 +131,9 @@ does not know.
     anchor; elements wider than half the screen stay) before they are drawn, so the HUD keeps its 4:3 shape and
     its distance to the screen edges. Squeezed textured HUD primitives are filtered bilinearly at 1x (nearest
     would drop every fourth texel column of the glyphs).
+    Deferred HUD: at the end of the HUD layer (`ge_hud_end`) centre groups within 16 pixels of an edge group take
+    its anchor (boost gauge next to the tachometer); `hud_pixel=1` draws each group 1:1 around its scaled reference
+    point instead of scaling it (no doubled texel rows/columns).
   * Recompiler patches (`recomp.py` HOOKS/OVERRIDE): C code at specific game addresses. Overlay 0's scenery
     renderer (0x80018d1c, 8 loops with prebuilt packets) calls `wide_clip_track` (widescreen.c) for polygons the
     GTE rejects (vertex near/behind the camera): near-plane + guard-band clipping in view space, emitted as

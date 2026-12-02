@@ -11,21 +11,22 @@
 #include <pspkernel.h>
 #include "rt.h"
 #include "game.h"
+#include "me.h"
 #ifndef GT2_RACE_BUTTONS   /* game.h of builds generated before 2026-11-27 */
 #define GT2_RACE_BUTTONS 1
 #endif
 
-extern int g_fps60, g_fx60, g_lowlod, g_show_fps, g_lr_shift, g_race_buttons;
+extern int g_fps60, g_fx60, g_lowlod, g_show_fps, g_lr_shift, g_race_buttons, g_hud_pixel, g_widescreen;
 extern volatile int g_spu_paused;
 
 #define COMBO (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT)
 
-enum { M_FX, M_LOD, M_FPS, M_LR, M_RB, M_CLOSE, M_COUNT };
+enum { M_FX, M_LOD, M_FPS, M_LR, M_RB, M_HUD, M_CLOSE, M_COUNT };
 
 /* Only the menu's own keys are rewritten; every other line of settings.txt (mode, 16:9, test options) is kept. */
 static void save_settings(void)
 {
-    static const char *const KEYS[] = {"fps60_effects", "lowlod", "fps", "lr_shift", "race_buttons"};
+    static const char *const KEYS[] = {"fps60_effects", "lowlod", "fps", "lr_shift", "race_buttons", "hud_pixel"};
     char path[300], keep[2048] = "", line[256];
     snprintf(path, sizeof path, "%ssettings.txt", g_basedir);
     FILE *f = fopen(path, "r");
@@ -47,15 +48,15 @@ static void save_settings(void)
     f = fopen(path, "w");
     if (!f) { logf_("menu: cannot write %s\n", path); return; }
     fputs(keep, f);
-    fprintf(f, "fps60_effects=%d\nlowlod=%d\nfps=%d\nlr_shift=%d\nrace_buttons=%d\n", g_fx60, g_lowlod, g_show_fps,
-            g_lr_shift, g_race_buttons);
+    fprintf(f, "fps60_effects=%d\nlowlod=%d\nfps=%d\nlr_shift=%d\nrace_buttons=%d\nhud_pixel=%d\n", g_fx60, g_lowlod,
+            g_show_fps, g_lr_shift, g_race_buttons, g_hud_pixel);
     fclose(f);
     logf_("menu: settings saved (effects %d, lowlod %d, fps %d, lr_shift %d, race_buttons %d)\n", g_fx60, g_lowlod,
           g_show_fps, g_lr_shift, g_race_buttons);
 }
 
 /* EU / JP builds: gas and brake are on X / square already - no "Race buttons" item (game.h GT2_RACE_BUTTONS) */
-static int shown(int item) { return item != M_RB || GT2_RACE_BUTTONS; }
+static int shown(int item) { return (item != M_RB || GT2_RACE_BUTTONS) && (item != M_HUD || g_widescreen); }
 
 static void toggle(int item)
 {
@@ -65,6 +66,7 @@ static void toggle(int item)
     case M_FPS: g_show_fps ^= 1; break;
     case M_LR: g_lr_shift ^= 1; break;
     case M_RB: g_race_buttons ^= 1; break;
+    case M_HUD: g_hud_pixel ^= 1; ME_UC(g_hud_pixel) = g_hud_pixel; break;   /* read by the ME (ge.c hud_draw) */
     }
 }
 
@@ -76,9 +78,11 @@ static void draw(uint32_t *base, int sel)
     snprintf(v[M_FPS], 40, "%s", g_show_fps ? "on" : "off");
     snprintf(v[M_LR], 40, "%s", g_lr_shift ? "shift (L2/R2)" : "views (L1/R1)");
     snprintf(v[M_RB], 40, "%s", g_race_buttons ? "X gas, square brake" : "as the game");
+    snprintf(v[M_HUD], 40, "%s", g_hud_pixel ? "sharp (1:1 pixels)" : "scaled");
     v[M_CLOSE][0] = 0;
     static const char *const NAMES[M_COUNT] = {"Mirror + smoke", "Opponent car detail", "FPS / CPU counter",
-                                               "L / R buttons", "Race buttons", "Close and save"};
+                                               "L / R buttons", "Race buttons", "Race HUD",
+                                               "Close and save"};
     pspDebugScreenSetBase(base);
     pspDebugScreenSetBackColor(0xFF301000);
     pspDebugScreenSetTextColor(0xFFFFFFFF);

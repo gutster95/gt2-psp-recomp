@@ -853,7 +853,7 @@ static int is_3d_xy(uint32_t xy) { return xy_find(xy) >= 0; }
  * crosses the 30% limit. */
 int g_hud_mode;
 #define HUD_GROUPS 32
-static struct { int16_t lo, hi, y0, y1, anchor, kind; } g_hg[HUD_GROUPS];
+static struct { int16_t lo, hi, y0, y1, anchor, kind, side; } g_hg[HUD_GROUPS];   /* side: 0 centre, 1 left, 2 right */
 static int g_nhg;
 static int g_hud_rec = -1;   /* deferred HUD (hud_record): recording of this frame, -1 = not chosen yet */
 
@@ -887,12 +887,13 @@ int ge_in_race(void)
 #define HUD_NO_SQUEEZE (-100000)
 /* kind: 1 = textured sprite (text glyphs, icons), 0 = lines and polygons (minimap, bars): groups only form within one
  * kind, so the "Replay" line keeps its left-edge anchor and the minimap above it its own */
-static int hud_anchor(const int *box, int kind)
+static int hud_anchor(const int *box, int kind, int *gout)
 {
     int x0 = g_rs.clip_x0, w = g_rs.clip_x1 - g_rs.clip_x0 + 1;
     int lo = box[0], hi = box[2], anchor;
-    if (hi - lo > w / 2) return HUD_NO_SQUEEZE;
     int g = -1;
+    if (gout) *gout = -1;
+    if (hi - lo > w / 2) return HUD_NO_SQUEEZE;
     int cx = (lo + hi) >> 1, cy = (box[1] + box[3]) >> 1;
     for (int i = g_nhg - 1; i >= 0; i--) {
         /* same kind: touching or overlapping (glyph gaps up to 12 pixels); other kind: one inside the other (the
@@ -929,14 +930,16 @@ static int hud_anchor(const int *box, int kind)
             g_hg[g].lo = (int16_t)lo; g_hg[g].hi = (int16_t)hi; g_hg[g].y0 = (int16_t)box[1]; g_hg[g].y1 = (int16_t)box[3];
             g_hg[g].anchor = (int16_t)anchor;
             g_hg[g].kind = (int16_t)kind;
+            g_hg[g].side = (int16_t)(anchor == x0 ? 1 : anchor == x0 + w ? 2 : 0);
         }
     }
+    if (gout) *gout = g;
     return anchor;
 }
 
 static void hud_squeeze(GeVtx *v, int n, int *box, int kind)
 {
-    int lo = box[0], hi = box[2], anchor = hud_anchor(box, kind);
+    int lo = box[0], hi = box[2], anchor = hud_anchor(box, kind, NULL);
     if (anchor == HUD_NO_SQUEEZE) return;
     /* x' = anchor + 3/4 (x - anchor), rounded to the nearest pixel */
     for (int i = 0; i < n; i++) v[i].x = (int16_t)(anchor + (((v[i].x - anchor) * 3 + 2) >> 2));
@@ -955,12 +958,16 @@ int ge_is3d_xy(uint32_t xy) { return is_3d_xy(xy); }
 int g_hud_defer = 1;
 uint32_t g_hud_draws, g_hud_prims, g_hud_us;   /* statistics (gpu.c log) */
 typedef struct {
-    uint8_t prim, n, tex, depth, raw, semi, mode, pad;
+    uint8_t prim, n, tex, depth, raw, semi, mode;
+    int8_t grp;                      /* HUD group (hud_anchor), -1 = none; ge_hud_end fixes x and the pixel reference */
     uint16_t page, clut;
     int16_t clip[4];
+    int16_t rvx, rvy;                /* hud_pixel: reference point of the group (PS1 pixels, unsqueezed) ... */
+    float rx;                        /* ... and its x squeezed towards the anchor */
     float x[4];
     GeVtx v[4];
 } HudPrim;
+int g_hud_pixel;   /* settings.txt hud_pixel=1 / settings menu: race HUD elements drawn 1:1 (one texel = one pixel) */
 #define HUD_MAX 1024
 static HudPrim (*g_hudp)[HUD_MAX];   /* [2][HUD_MAX], allocated in ge_init (keeps the BSS layout of the hot data) */
 static int g_hud_n[2], g_hud_kx[2] = {-1, -1}, g_hud_ky[2] = {-1, -1}, g_hud_last;
@@ -994,10 +1001,11 @@ static int hud_record(int prim, int n, const GeVtx *v, const int *box0, int tex,
     if (cb[2] > g_rs.clip_x1) cb[2] = g_rs.clip_x1;
     if (cb[3] > g_rs.clip_y1) cb[3] = g_rs.clip_y1;
     if (cb[0] > cb[2] || cb[1] > cb[3]) return 1;
-    int anchor = hud_anchor(box, prim == GU_SPRITES && tex);
+    int grp;
+    int anchor = hud_anchor(box, prim == GU_SPRITES && tex, &grp);
     HudPrim *h = &g_hudp[k][g_hud_n[k]++];
     h->prim = (uint8_t)prim; h->n = (uint8_t)n; h->tex = (uint8_t)tex; h->depth = (uint8_t)depth; h->raw = (uint8_t)raw;
-    h->semi = (uint8_t)semi; h->mode = (uint8_t)mode;
+    h->semi = (uint8_t)semi; h->mode = (uint8_t)mode; h->grp = (int8_t)grp;
     h->page = (uint16_t)page; h->clut = (uint16_t)clut;
     h->clip[0] = (int16_t)g_rs.clip_x0; h->clip[1] = (int16_t)g_rs.clip_y0;
     h->clip[2] = (int16_t)g_rs.clip_x1; h->clip[3] = (int16_t)g_rs.clip_y1;
@@ -1006,6 +1014,51 @@ static int hud_record(int prim, int n, const GeVtx *v, const int *box0, int tex,
         h->x[i] = anchor == HUD_NO_SQUEEZE ? (float)v[i].x : (float)anchor + (float)(v[i].x - anchor) * 0.75f;
     }
     return 1;
+}
+
+/* End of the race HUD layer (gpu_walk), deferred HUD only: the whole frame's groups are known now.
+ * 1. A centre-anchored group right next to an edge-anchored one (vertical overlap, at most 16 pixels apart) takes its
+ *    anchor: the boost gauge of turbo cars sits just left of the tachometer but reaches past the 30% limit, so it was
+ *    squeezed towards the centre while the tachometer went to the edge - a gap opened between them (user report
+ *    2026-12-02). Decided per frame after all groups exist, so the drawing order does not matter.
+ * 2. Each primitive's x is recomputed from its group's final anchor, and the group's reference point is stored for
+ *    hud_pixel (hud_draw). */
+static void ge_hud_end(void)
+{
+    if (g_hud_rec < 0 || !hud_defer_on()) return;
+    int n = g_nhg;
+    for (int pass = 0, changed = 1; changed && pass < 4; pass++) {
+        changed = 0;
+        for (int i = 0; i < n; i++) {
+            if (g_hg[i].side) continue;
+            for (int j = 0; j < n; j++) {
+                if (!g_hg[j].side) continue;
+                int gap = g_hg[j].lo > g_hg[i].hi ? g_hg[j].lo - g_hg[i].hi : g_hg[i].lo - g_hg[j].hi;
+                if (gap <= 16 && g_hg[i].y0 <= g_hg[j].y1 + 2 && g_hg[i].y1 >= g_hg[j].y0 - 2) {
+                    g_hg[i].anchor = g_hg[j].anchor;
+                    g_hg[i].side = g_hg[j].side;
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+    }
+    int k = g_hud_rec;
+    for (int p = 0; p < g_hud_n[k]; p++) {
+        HudPrim *h = &g_hudp[k][p];
+        if (h->grp < 0) continue;
+        int g = h->grp, a = g_hg[g].anchor;
+        for (int i = 0; i < h->n; i++) h->x[i] = (float)a + (float)(h->v[i].x - a) * 0.75f;
+        h->rvx = (int16_t)(g_hg[g].side == 1 ? g_hg[g].lo : g_hg[g].side == 2 ? g_hg[g].hi : (g_hg[g].lo + g_hg[g].hi) >> 1);
+        h->rvy = (int16_t)((g_hg[g].y0 + g_hg[g].y1) >> 1);
+        h->rx = (float)a + (float)(h->rvx - a) * 0.75f;
+    }
+}
+
+void ge_hud_layer_end(void)
+{
+    if (g_hud_mode) ge_hud_end();
+    g_hud_mode = 0;
 }
 
 static void setup_texture(int depth, int page, uint32_t clut);
@@ -1030,6 +1083,7 @@ static void hud_draw(int tgt, int dx, int dy, int w, int h, int ox, int oy, int 
     uint64_t t0_ = now_us();
     g_hud_draws++; g_hud_prims += (uint32_t)g_hud_n[k];
     float kx = (float)ow / (float)w, ky = (float)oh / (float)h;
+    int pix = ME_UC(g_hud_pixel);
     uint16_t save_mc = g_rs.mask_check, save_ms = g_rs.mask_set;   /* the game's drawing state stays untouched */
     g_rs.mask_check = 0; g_rs.mask_set = 0;
     set_mask();
@@ -1052,9 +1106,17 @@ static void hud_draw(int tgt, int dx, int dy, int w, int h, int ox, int oy, int 
         if (sx0 > sx1 || sy0 > sy1) continue;
         set_scissor(sx0, sy0, sx1, sy1);
         FVtx *fv = valloc_v(p->n * (int)sizeof(FVtx));
-        for (int i = 0; i < p->n; i++)
-            fv[i] = (FVtx){(float)p->v[i].u, (float)p->v[i].v, p->v[i].c, (float)ox + (p->x[i] - (float)dx) * kx,
-                           (float)oy + (float)(p->v[i].y - dy) * ky, 0};
+        if (pix && p->grp >= 0) {
+            /* hud_pixel: the group's reference point lands where the scaled HUD has it (whole pixels), the element
+             * itself is drawn 1:1 around it - no doubled texel rows/columns (1.125 x 1.133, PAL 1.125 x 1.0625) */
+            float bx = rintf((float)ox + (p->rx - (float)dx) * kx), by = rintf((float)oy + (float)(p->rvy - dy) * ky);
+            for (int i = 0; i < p->n; i++)
+                fv[i] = (FVtx){(float)p->v[i].u, (float)p->v[i].v, p->v[i].c, bx + (float)(p->v[i].x - p->rvx),
+                               by + (float)(p->v[i].y - p->rvy), 0};
+        } else
+            for (int i = 0; i < p->n; i++)
+                fv[i] = (FVtx){(float)p->v[i].u, (float)p->v[i].v, p->v[i].c, (float)ox + (p->x[i] - (float)dx) * kx,
+                               (float)oy + (float)(p->v[i].y - dy) * ky, 0};
         passes(p->prim, FFMT, p->n, fv, p->tex, p->semi, p->mode);
     }
     g_rs.mask_check = save_mc; g_rs.mask_set = save_ms;
